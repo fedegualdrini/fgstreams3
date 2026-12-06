@@ -66,7 +66,15 @@ export async function fetchStreamLookup(source: string, id: string): Promise<Str
     REVALIDATE_STREAMS,
   );
   if (response === null) return { streams: [], ok: false };
-  return { streams: toStreamFreeSources(response), ok: true };
+  const listed = toStreamFreeSources(response);
+  if (listed.length > 0) return { streams: listed, ok: true };
+
+  // Since December 2026 this endpoint answers an empty list even for live
+  // matches; the embed URL now only appears in the feed (cached for 30 s).
+  const feed = await fetchAllMatches();
+  if (feed === null) return { streams: [], ok: false };
+  const match = feed.find(item => item.stream_key === id);
+  return { streams: match ? toStreamFreeSources(match) : [], ok: true };
 }
 
 /** Streams only. Use fetchStreamLookup to distinguish failure from an empty result. */

@@ -54,7 +54,7 @@ describe('normalizeMatches', () => {
     const alternate = 'https://strmfree.st/embed/soccer/arsenal-chelsea540p';
     const [match] = normalizeMatches([{
       ...base,
-      sources: [...base.sources, { quality: 'SD', url: alternate, live: true }],
+      sources: [...(base.sources ?? []), { quality: 'SD', url: alternate, live: true }],
     }]);
     expect(match.isLive).toBe(true);
     expect(match.sources[0].streams?.map(stream => [stream.url, stream.isLive])).toEqual([

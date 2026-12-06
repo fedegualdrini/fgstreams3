@@ -21,6 +21,13 @@ const StreamFreeSourcesSchema = z.object({
 }).passthrough();
 
 export const StreamFreeMatchSchema = StreamFreeSourcesSchema.extend({
+  // Since December 2026 the feed sends one embed URL in `iframe` (plus
+  // `additional_sources`) instead of a `sources` list. Either shape is valid; a
+  // match with neither simply has no streams, rather than failing the whole feed.
+  sources: z.array(StreamFreeSourceSchema).optional(),
+  iframe: z.string().nullish(),
+  // Never sent non-empty yet, so its item shape is unknown: read defensively in code.
+  additional_sources: z.array(z.unknown()).nullish(),
   id: z.string().optional(),
   name: z.string(),
   category: z.string(),

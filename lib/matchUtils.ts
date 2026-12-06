@@ -74,8 +74,9 @@ function resolveStartTime(raw: RawMatch): string | undefined {
   return Number.isFinite(date.getTime()) ? date.toISOString() : undefined;
 }
 
-function normalizeMatch(raw: RawMatch): Match {
+function normalizeMatch(raw: RawMatch, now: number): Match {
   const { team1, team2 } = resolveTeams(raw);
+  const streams = toStreamFreeSources(raw, now);
 
   return {
     id: raw.stream_key,
@@ -84,11 +85,11 @@ function normalizeMatch(raw: RawMatch): Match {
     team1,
     team2,
     startTime: resolveStartTime(raw),
-    isLive: raw.sources.some(source => source.live),
+    isLive: streams.some(stream => stream.isLive),
     sources: [{
       source: STREAMFREE_SOURCE,
       id: raw.stream_key,
-      streams: toStreamFreeSources(raw),
+      streams,
     }],
     image1: raw.team1?.logo || undefined,
     image2: raw.team2?.logo || undefined,
@@ -96,6 +97,6 @@ function normalizeMatch(raw: RawMatch): Match {
   };
 }
 
-export function normalizeMatches(matches: RawMatch[]): Match[] {
-  return matches.map(normalizeMatch);
+export function normalizeMatches(matches: RawMatch[], now = Date.now()): Match[] {
+  return matches.map(match => normalizeMatch(match, now));
 }
