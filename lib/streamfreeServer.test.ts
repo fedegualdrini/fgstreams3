@@ -119,6 +119,73 @@ describe('StreamFree metadata routing', () => {
   });
 });
 
+describe('StreamFree December 2026 embed format', () => {
+  const current = { _e: expiry, _s: 'Wd4k5tgLH9H8MTbhhdXw3g', _sa: 'RDZWKItAXCWtybOFT6PsxA', _t: 'y_W032F3mExampleTok', _ta: 'nahzYyE4skdCsmdTUCyJ3w' };
+  const currentEmbed = 'https://strmfree.st/embed/football/redzone1080p';
+  // Mirrors the live page: no semicolons, a STREAM_KEY constant, signatures keyed by
+  // full variant, and a second `const VARIANT = curVariant` inside the player function.
+  const page = (signing: unknown = current) => `<script>
+        const STREAM_NAME = 'RedZone';
+        const STREAM_KEY = 'redzone'
+        const SOURCE_SUFFIX = ''
+        const QUALITY = '1080p'
+        const VARIANT = STREAM_KEY + QUALITY + SOURCE_SUFFIX
+        let curVariant = VARIANT;
+        const _0x = ${JSON.stringify({ redzone1080p: signing, redzone1080p2: { ...current, _t: 'otherSourceToken0001' } })}
+        async function getStreamSource() { const VARIANT = curVariant; }
+</script>`;
+  const singapore = 'https://lf0-ad-ba-private-sg.tiktok.com/tos-alisg-v-d67cef-sg/d0abdecf92734b16d6bb30bd10fb5a3c?x-orig-authkey=0907303d&x-orig-expires=1796585547&x-orig-sign=ljMS%2Bq9%2F&_sa=64rEdpQ&_x=1796600000';
+
+  it('reads the STREAM_KEY page and its per-variant signature', () => {
+    expect(parseStreamFreeEmbed(page(), currentEmbed, now)).toEqual({
+      key: 'redzone', quality: '1080p', suffix: '', variant: 'redzone1080p', signature: current,
+    });
+  });
+
+  it('signs the root playlist in the provider player\'s field order', () => {
+    const data = parseStreamFreeEmbed(page(), currentEmbed, now);
+    const url = new URL(streamFreeRootManifest(currentEmbed, data, { ...metadata, stream_key: 'redzone' }));
+    expect(url.pathname).toBe('/live-externalcdn/redzone1080p/index.m3u8');
+    expect([...url.searchParams.keys()]).toEqual(['_t', '_ta', '_e', '_s', '_sa']);
+    expect(url.searchParams.get('_s')).toBe(current._s);
+  });
+
+  it.each([
+    { ...current, _s: undefined }, { ...current, _s: 'bad&token=x' }, { ...current, _ta: 42 },
+    { ...current, _e: Math.floor(now / 1000) - 1 },
+  ])('rejects incomplete or malformed current signatures', signing => {
+    expect(() => parseStreamFreeEmbed(page(signing), currentEmbed, now)).toThrow();
+  });
+
+  it('keeps signed Singapore segments verbatim and browser-direct', async () => {
+    const data = parseStreamFreeEmbed(page(), currentEmbed, now);
+    const rootUrl = streamFreeRootManifest(currentEmbed, data, { ...metadata, stream_key: 'redzone' });
+    const playlist = `#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:6\n#EXT-X-MEDIA-SEQUENCE:53301\n#EXTINF:2.503,\n${singapore}\n`;
+    const probe = vi.fn();
+    expect(await rewriteStreamFreeManifest(playlist, rootUrl, rootUrl, currentEmbed, probe)).toBe(playlist);
+    expect(probe).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    'https://lf0-ad-ba-private-sg.tiktok.com.evil.example/tos-alisg-v-d67cef-sg/abc',
+    'https://lf0-ad-ba-private-sg.tiktok.com/private/abc',
+    'https://lf0-ad-ba-private-sg.tiktok.com/tos-alisg/../abc',
+    'https://lf0-ad-ba-private-sg.tiktok.com/tos-alisg/abc?next=https://127.0.0.1/',
+    'https://tiktok.com/tos-alisg/abc', 'https://evil-tiktok.com/tos-alisg/abc',
+  ])('rejects TikTok look-alikes and unsafe queries: %s', async resource => {
+    await expect(rewriteStreamFreeManifest(`#EXTM3U\n${resource}`, root(), root(), embed)).rejects.toThrow();
+  });
+
+  it('serves the current page through the route end to end', async () => {
+    const playlist = `#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:5.005,\n${singapore}\n`;
+    const fetcher = upstreamResponses(new Response(page()), Response.json({ ...metadata, stream_key: 'redzone' }), new Response(playlist));
+    const response = await GET(request(currentEmbed));
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe(playlist);
+    expect(String((fetcher.mock.calls as unknown[][])[2][0])).toContain('/live-externalcdn/redzone1080p/index.m3u8?_t=');
+  });
+});
+
 describe('StreamFree playlist boundary and renewal', () => {
   it('retains the HLS timeline and leaves verified media browser-direct', async () => {
     expect(await rewriteStreamFreeManifest(manifest, root(), root(), embed)).toBe(manifest);

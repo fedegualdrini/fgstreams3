@@ -7,11 +7,19 @@ const REQUEST_TIMEOUT_MS = 15_000;
 const MAX_URL_LENGTH = 2048;
 // Observed live windows contain up to 15 segments; bound header lookups as well as bytes.
 const MAX_MEDIA_PROBES = 32;
-const AUTH_FIELDS = ['_t', '_e', '_n'] as const;
+// Query order follows the provider's player. `_n` is the pre-December 2026 nonce;
+// `_ta`, `_s` and `_sa` replaced it. Only fields the provider published are sent.
+const AUTH_FIELDS = ['_t', '_ta', '_e', '_s', '_sa', '_n'] as const;
+const OPTIONAL_TOKEN_FIELDS = ['_ta', '_s', '_sa'] as const;
 const PROVIDER_ORIGINS: Record<string, true> = { 'https://strmfree.st': true, 'https://streamfree.top': true };
-const MEDIA_ORIGIN = 'https://p16-oec-general-useast5.ttcdn-us.com';
+// Segments are hosted on TikTok's CDNs (US `ttcdn-us.com`, since December 2026 also
+// Singapore `*.tiktok.com`) and carry their own signed query, so they stay verbatim.
+const MEDIA_HOST = /^[a-z0-9]+(?:-[a-z0-9]+)*\.(?:ttcdn-us\.com|tiktok\.com|tiktokcdn\.com|tiktokcdn-us\.com)$/;
+// Object storage paths only: `/obj/<bucket>/...` (US) or `/tos-<bucket>/...` (Singapore).
+const MEDIA_PATH = /^\/(?:obj|tos-[a-z0-9-]+)(?:\/[A-Za-z0-9_.-]+)+$/;
+const MEDIA_QUERY_VALUE = /^[A-Za-z0-9_.~%+\/=-]{0,512}$/;
 
-type Signature = { _t: string; _e: number; _n: string };
+type Signature = { _t: string; _e: number; _n?: string; _ta?: string; _s?: string; _sa?: string };
 export type StreamFreeEmbedData = { key: string; quality: string; suffix: string; variant: string; signature: Signature };
 
 export interface StreamFreeMediaHeaders {
@@ -26,12 +34,29 @@ function record(value: unknown): value is Record<string, unknown> {
 }
 
 function signingFields(value: unknown, now: number): Signature {
+  const invalid = () => new Error('Invalid or expired StreamFree signing metadata.');
   if (!record(value) || typeof value._t !== 'string' || !/^[A-Za-z0-9_-]{16,128}$/.test(value._t) ||
-      typeof value._n !== 'string' || !/^[a-f0-9]{16}$/.test(value._n) ||
       !Number.isSafeInteger(value._e) || (value._e as number) <= Math.floor(now / 1000)) {
-    throw new Error('Invalid or expired StreamFree signing metadata.');
+    throw invalid();
   }
-  return { _t: value._t, _e: value._e as number, _n: value._n };
+  const signature: Signature = { _t: value._t, _e: value._e as number };
+  if (value._n !== undefined) {
+    if (typeof value._n !== 'string' || !/^[a-f0-9]{16}$/.test(value._n)) throw invalid();
+    signature._n = value._n;
+  }
+  for (const field of OPTIONAL_TOKEN_FIELDS) {
+    const token = value[field];
+    if (token === undefined || token === null || token === '') continue;
+    if (typeof token !== 'string' || !/^[A-Za-z0-9_-]{8,128}$/.test(token)) throw invalid();
+    signature[field] = token;
+  }
+  // A signature needs its second factor: the legacy nonce or the current token pair.
+  if (signature._n === undefined && signature._s === undefined) throw invalid();
+  return signature;
+}
+
+function signatureEntries(signature: Signature): [string, string][] {
+  return AUTH_FIELDS.flatMap(field => signature[field] === undefined ? [] : [[field, String(signature[field])]]);
 }
 
 function oneMatch(text: string, pattern: RegExp): RegExpExecArray {
@@ -44,9 +69,14 @@ function oneMatch(text: string, pattern: RegExp): RegExpExecArray {
 export function parseStreamFreeEmbed(html: string, embedUrl: string, now = Date.now()): StreamFreeEmbedData {
   const embed = parseStreamFreeEmbedUrl(embedUrl);
   if (html.length > MAX_HTML_BYTES) throw new Error('StreamFree embed exceeds the size limit.');
-  const quality = oneMatch(html, /\bconst\s+QUALITY\s*=\s*(['"])(540p|720p|1080p|2160p)\1\s*;/g)[2];
-  const suffix = oneMatch(html, /\bconst\s+SOURCE_SUFFIX\s*=\s*(['"])([1-9][0-9]?)?\1\s*;/g)[2] ?? '';
-  const key = decodeStreamFreeSlug(oneMatch(html, /\bconst\s+VARIANT\s*=\s*(['"])([^'"\r\n]+)\1\s*\+\s*QUALITY\s*\+\s*SOURCE_SUFFIX\s*;/g)[2]);
+  // Statements may omit semicolons (the December 2026 page does).
+  const statementEnd = String.raw`[ \t]*(?:;|(?=\r?\n))`;
+  const literal = (name: string, value: string) => new RegExp(String.raw`\bconst\s+${name}\s*=\s*(['"])${value}\1${statementEnd}`, 'g');
+  const quality = oneMatch(html, literal('QUALITY', '(540p|720p|1080p|2160p)'))[2];
+  const suffix = oneMatch(html, literal('SOURCE_SUFFIX', '([1-9][0-9]?)?'))[2] ?? '';
+  // The key is either inlined into VARIANT or declared once as STREAM_KEY.
+  const variantKey = oneMatch(html, new RegExp(String.raw`\bconst\s+VARIANT\s*=\s*(?:(['"])([^'"\r\n]+)\1|(STREAM_KEY))\s*\+\s*QUALITY\s*\+\s*SOURCE_SUFFIX${statementEnd}`, 'g'));
+  const key = decodeStreamFreeSlug(variantKey[3] ? oneMatch(html, literal('STREAM_KEY', '([^\'"\r\n]+)'))[2] : variantKey[2]);
   const variant = key + quality + suffix;
   const requested = decodeStreamFreeSlug(embed.pathname.replace(/\/$/, '').split('/').pop()!);
   // Bare API embeds select the provider's default source, not an arbitrary alternate.
@@ -73,14 +103,14 @@ export function parseStreamFreeEmbed(html: string, embedUrl: string, now = Date.
       break;
     }
   }
-  if (end === -1 || !/^\s*;/.test(html.slice(end, end + 32))) {
+  if (end === -1 || !/^[ \t]*(?:;|\r?\n)/.test(html.slice(end, end + 32))) {
     throw new Error('Unsupported StreamFree signing metadata.');
   }
   const signatures: unknown = JSON.parse(html.slice(offset, end));
-  if (!record(signatures) || !Object.hasOwn(signatures, quality)) {
-    throw new Error('Missing StreamFree quality signature.');
-  }
-  return { key, quality, suffix, variant, signature: signingFields(signatures[quality], now) };
+  // Older pages keyed signatures by quality; current ones key them by full variant.
+  const signed = record(signatures) && (Object.hasOwn(signatures, variant) ? variant : Object.hasOwn(signatures, quality) ? quality : null);
+  if (!signed) throw new Error('Missing StreamFree quality signature.');
+  return { key, quality, suffix, variant, signature: signingFields((signatures as Record<string, unknown>)[signed], now) };
 }
 
 /** Metadata selects a known route, never a new host or a provider-supplied URL. */
@@ -95,7 +125,7 @@ export function streamFreeRootManifest(embedUrl: string, data: StreamFreeEmbedDa
   }
   const route = server === 'externalcdn' ? 'live-externalcdn' : server === 'origin' ? 'live' : 'live-cdn';
   const root = new URL(`/${route}/${data.variant}/index.m3u8`, embed);
-  for (const field of AUTH_FIELDS) root.searchParams.set(field, String(data.signature[field]));
+  for (const [field, value] of signatureEntries(data.signature)) root.searchParams.set(field, value);
   return root.href;
 }
 
@@ -134,7 +164,10 @@ export function resolveStreamFreeVariant(rootUrl: string, variant: string | null
   const root = parseRoot(rootUrl);
   const relative = validateStreamFreeVariant(variant);
   const target = relative === null ? new URL(root) : new URL(relative, root);
-  for (const field of AUTH_FIELDS) target.searchParams.set(field, root.searchParams.get(field) ?? '');
+  for (const field of AUTH_FIELDS) {
+    const value = root.searchParams.get(field);
+    if (value !== null) target.searchParams.set(field, value);
+  }
   return target.href;
 }
 
@@ -147,6 +180,18 @@ function safeResource(input: string, base: URL): URL {
     throw new Error('Unsupported StreamFree resource URL.');
   }
   return url;
+}
+
+/** A provider-signed TikTok CDN object, left browser-direct with its own query intact. */
+function isTikTokMedia(url: URL): boolean {
+  if (!MEDIA_HOST.test(url.hostname) || !MEDIA_PATH.test(url.pathname) ||
+      url.pathname.split('/').some(part => part === '.' || part === '..')) {
+    return false;
+  }
+  for (const [key, value] of url.searchParams) {
+    if (!/^[A-Za-z0-9_-]{1,64}$/.test(key) || !MEDIA_QUERY_VALUE.test(value)) return false;
+  }
+  return true;
 }
 
 /** Relay playlists and inspect headers only; media bodies remain browser-direct. */
@@ -176,10 +221,7 @@ export async function rewriteStreamFreeManifest(
     }
     // Media fragments are browser-only metadata, never part of an HTTP resource.
     url.hash = '';
-    if (url.origin === MEDIA_ORIGIN && /^\/obj\/[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_.-]+)+$/.test(url.pathname) &&
-        !url.pathname.split('/').some(part => part === '.' || part === '..')) {
-      return url.href;
-    }
+    if (isTikTokMedia(url)) return url.href;
     // The provider's /live-externalcdn playlist publishes these same media paths.
     // CDN1 requires provider headers; the matching public-site path does not.
     if ((url.origin !== 'https://cdn1.strmfree.st' && url.origin !== root.origin) ||
