@@ -6,6 +6,7 @@ import ChannelBrowser from '@/components/channels/ChannelBrowser';
 import ChannelViewer from '@/components/channels/ChannelViewer';
 import { useChannelSelection } from '@/components/channels/useChannelSelection';
 import { useLpfChannel } from '@/components/channels/useLpfChannel';
+import { lpfEmbedOption } from '@/lib/lpfEmbed';
 
 interface ChannelsPageClientProps {
   channels: Channel[];
@@ -14,9 +15,11 @@ interface ChannelsPageClientProps {
 export default function ChannelsPageClient({ channels }: ChannelsPageClientProps) {
   const lpf = useLpfChannel(channels.some(channel => channel.source === 'lpf'));
   const catalog = useMemo(
-    () => lpf.snapshot
-      ? channels.map(channel => channel.source === 'lpf' ? lpf.snapshot!.channel : channel)
-      : channels,
+    () => channels.map(channel => {
+      if (channel.source !== 'lpf') return channel;
+      const resolved = lpf.snapshot?.channel ?? channel;
+      return { ...resolved, options: [...resolved.options, lpfEmbedOption] };
+    }),
     [channels, lpf.snapshot],
   );
   const { selectedChannel, selectedOptionIndex, toggleChannel, changeOption, closeChannel } =

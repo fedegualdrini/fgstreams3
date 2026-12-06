@@ -5,6 +5,7 @@ import type { Channel, ChannelOption } from '@/types/channels';
 import { getPlayableOptions } from '@/lib/channelOptions';
 import { getDirectPlayback } from '@/lib/directPlayback';
 import { isLpfCdnUrl } from '@/lib/lpfUrls';
+import { lpfEmbedOption } from '@/lib/lpfEmbed';
 import ChannelStream from '@/components/channels/ChannelStream';
 import OptionPicker from '@/components/channels/OptionPicker';
 import { LoadingOverlay, TimeoutOverlay } from '@/components/channels/PlayerOverlays';
@@ -42,7 +43,8 @@ export default function ChannelPlayer({
   );
   const currentOption: ChannelOption | undefined = validOptions[selectedIndex];
   const lpfBlocked = isLpf && (!currentOption || currentOption.status === 'ended'
-    || currentOption.status === 'unavailable' || !isLpfCdnUrl(currentOption.iframe));
+    || currentOption.status === 'unavailable'
+    || (!isLpfCdnUrl(currentOption.iframe) && currentOption.iframe !== lpfEmbedOption.iframe));
   const load = useChannelLoadState(`${channel.name}-${selectedIndex}-${currentOption?.iframe}-${lpfBlocked}`);
   const lpfMessage = currentOption?.status === 'ended'
     ? { title: 'Broadcast finished', detail: 'This broadcast has ended. Refresh links to check for a new game, or select another source.' }

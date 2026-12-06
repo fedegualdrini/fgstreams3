@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import type { Channel } from '@/types/channels';
 import { resolveChannelDeepLink } from '@/lib/channelOptions';
+import { lpfEmbedOption } from '@/lib/lpfEmbed';
 
 /**
  * Which channel (and option) is open, mirrored into the `?c=&o=` query string
@@ -47,8 +48,12 @@ export function useChannelSelection(channels: Channel[]) {
       return;
     }
     setSelectedChannel(channel);
-    setSelectedOptionIndex(0);
-    syncUrl(channel.name, 0);
+      const embedIndex = channel.source === 'lpf'
+        ? channel.options.findIndex(option => option.iframe === lpfEmbedOption.iframe)
+        : -1;
+      const initialIndex = Math.max(0, embedIndex);
+      setSelectedOptionIndex(initialIndex);
+      syncUrl(channel.name, initialIndex);
   };
 
   const changeOption = (index: number) => {

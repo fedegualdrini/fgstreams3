@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Channel, ChannelOption, LpfChannelSnapshot } from '@/types/channels';
 import { getLpfSourceUrl, LPF_OPTION_COUNT, LPF_REFRESH_INTERVAL_MS } from '@/lib/lpfUrls';
 import ChannelsPageClient from './ChannelsPageClient';
+import { lpfEmbedOption } from '@/lib/lpfEmbed';
 
 const navigation = vi.hoisted(() => ({ replace: vi.fn(), params: new URLSearchParams() }));
 vi.mock('next/navigation', () => ({
@@ -61,6 +62,18 @@ afterEach(() => {
 });
 
 describe('LPF channel snapshots', () => {
+  it('opens the provider embed by default and keeps it across the first snapshot', async () => {
+    render(<ChannelsPageClient channels={channels} />);
+    fireEvent.click(screen.getByRole('button', { name: /LPF/ }));
+    const player = screen.getByTestId('channel-stream');
+    expect(player).toHaveAttribute('src', lpfEmbedOption.iframe);
+    expect(navigation.replace).toHaveBeenCalledWith(
+      `?c=LPF&o=${LPF_OPTION_COUNT}`, { scroll: false },
+    );
+    await act(async () => {});
+    expect(screen.getByTestId('channel-stream')).toBe(player);
+  });
+
   it('replaces a selected destination at the same index without navigation or losing search, and stops when it ends', async () => {
     render(<ChannelsPageClient channels={channels} />);
     await act(async () => {});
@@ -270,7 +283,7 @@ describe('LPF channel snapshots', () => {
     const { container } = render(<ChannelsPageClient channels={channels} />);
     expect(screen.queryByTestId('channel-stream')).not.toBeInTheDocument();
     await act(async () => {});
-    expect(container.querySelectorAll('.source-option')).toHaveLength(LPF_OPTION_COUNT);
+    expect(container.querySelectorAll('.source-option')).toHaveLength(LPF_OPTION_COUNT + 1);
     expect(screen.getByRole('button', { name: 'LPF 5 Option 5 Broadcast finished' })).toHaveAttribute('aria-pressed', 'true');
     expect(screen.queryByTestId('channel-stream')).not.toBeInTheDocument();
     expect(navigation.replace).not.toHaveBeenCalled();

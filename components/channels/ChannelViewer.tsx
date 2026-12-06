@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import type { Channel, ChannelOption, ChannelOptionStatus } from '@/types/channels';
 import { getPlayableOptions, pluralize } from '@/lib/channelOptions';
 import { isLpfCdnUrl } from '@/lib/lpfUrls';
+import { lpfEmbedOption } from '@/lib/lpfEmbed';
 import ChannelPlayer from '@/components/ChannelPlayer';
 import ChannelLogo from './ChannelLogo';
 
@@ -150,7 +151,9 @@ export default function ChannelViewer({
                   >
                     <div className="source-option__name">{option.name}</div>
                     <div className="source-option__index">Option {index + 1}</div>
-                    {isLpf && <div className="source-option__status" data-status={status}>{label}</div>}
+                    {isLpf && option.iframe !== lpfEmbedOption.iframe && (
+                      <div className="source-option__status" data-status={status}>{label}</div>
+                    )}
                   </button>
                 );
               })}
