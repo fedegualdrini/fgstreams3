@@ -25,7 +25,8 @@ afterEach(() => {
 describe('StreamFree response validation', () => {
   it('rejects missing arrays, malformed stream entries and wrong envelopes', () => {
     for (const body of [[], {}, { count: 0 }, { count: 1, streams: [{}] },
-      { count: 1, streams: [{ ...raw, sources: undefined }] },
+      { count: 1, streams: [{ ...raw, sources: undefined, iframe: 42 }] },
+      { count: 1, streams: [{ ...raw, sources: undefined, additional_sources: 'x' }] },
       { count: 1, streams: [{ ...raw, match_timestamp: '1782244800' }] },
       { count: 1, streams: [{ ...raw, sources: [raw.sources[0].url] }] },
       { count: 1, streams: [{ ...raw, sources: [{ quality: 'FHD', live: true }] }] },
@@ -36,6 +37,18 @@ describe('StreamFree response validation', () => {
       expect(StreamFreeStreamsResponseSchema.safeParse(body).success).toBe(false);
     }
     expect(StreamFreeSourcesResponseSchema.safeParse({ stream_key: 'key' }).success).toBe(false);
+  });
+
+  it('accepts the December 2026 feed, which sends an iframe instead of sources', () => {
+    const { sources: _legacy, ...current } = raw;
+    for (const stream of [
+      { ...current, iframe: 'https://strmfree.st/embed/soccer/ghana-vs-england1080p', is_external: false,
+        additional_sources: [], viewers: 7 },
+      { ...current, iframe: null, additional_sources: null },
+      current,
+    ]) {
+      expect(StreamFreeStreamsResponseSchema.safeParse({ count: 1, streams: [stream] }).success).toBe(true);
+    }
     expect(StreamFreeCategoriesResponseSchema.safeParse({ categories: [42] }).success).toBe(false);
   });
 });
@@ -90,10 +103,49 @@ describe('StreamFree API adapter', () => {
   it('keeps failed and malformed source lookups distinct from successful empty results', async () => {
     fetchMock.mockResolvedValueOnce(new Response(null, { status: 403 }))
       .mockResolvedValueOnce(Response.json({ stream_key: 'key', sources: ['obsolete-string'] }))
-      .mockResolvedValueOnce(Response.json({ stream_key: 'key', sources: [] }));
+      .mockResolvedValueOnce(Response.json({ stream_key: 'key', sources: [] }))
+      .mockResolvedValueOnce(Response.json({ count: 0, streams: [] }));
     expect(await fetchStreamLookup(STREAMFREE_SOURCE, 'key')).toEqual({ streams: [], ok: false });
     expect(await fetchStreamLookup(STREAMFREE_SOURCE, 'key')).toEqual({ streams: [], ok: false });
     expect(await fetchStreamLookup(STREAMFREE_SOURCE, 'key')).toEqual({ streams: [], ok: true });
+  });
+
+  it('finds the embed URL in the feed when the per-match endpoint answers empty', async () => {
+    const iframe = 'https://strmfree.st/embed/soccer/ghana-vs-england1080p';
+    const { sources: _legacy, ...current } = raw;
+    fetchMock.mockResolvedValueOnce(Response.json({ stream_key: raw.stream_key, sources: [] }))
+      .mockResolvedValueOnce(Response.json({ count: 1, streams: [{ ...current, match_timestamp: null, iframe }] }))
+      .mockResolvedValueOnce(Response.json({ stream_key: raw.stream_key, sources: [] }))
+      .mockResolvedValueOnce(new Response(null, { status: 503 }));
+    expect(await fetchStreamLookup(STREAMFREE_SOURCE, raw.stream_key)).toEqual({
+      ok: true,
+      streams: [{ url: iframe, embedUrl: iframe, source: STREAMFREE_SOURCE, isLive: true, quality: '1080p' }],
+    });
+    // An empty answer plus an unreachable feed is unknown, not "no streams".
+    expect(await fetchStreamLookup(STREAMFREE_SOURCE, raw.stream_key)).toEqual({ streams: [], ok: false });
+  });
+
+  it('lists the December 2026 feed with the provider\'s time-based live rule', async () => {
+    const now = Date.UTC(2026, 11, 6, 17, 0);
+    const { sources: _legacy, ...current } = raw;
+    const at = (minutesFromNow: number) => Math.floor(now / 1000) + minutesFromNow * 60;
+    const listing = (key: string, start: number | null) => ({
+      ...current, stream_key: key, match_timestamp: start,
+      iframe: `https://strmfree.st/embed/soccer/${key}1080p`, additional_sources: [],
+    });
+    vi.spyOn(Date, 'now').mockReturnValue(now);
+    fetchMock.mockResolvedValueOnce(Response.json({
+      count: 4,
+      streams: [listing('started', at(-60)), listing('soon', at(8)), listing('later', at(10)), listing('untimed', null)],
+    }));
+    const matches = await fetchMatches();
+    expect(matches.map(match => [match.id, match.isLive])).toEqual([
+      ['started', true], ['soon', true], ['later', false], ['untimed', true],
+    ]);
+    expect(matches[0].sources[0].streams).toEqual([{
+      url: 'https://strmfree.st/embed/soccer/started1080p', embedUrl: 'https://strmfree.st/embed/soccer/started1080p',
+      source: STREAMFREE_SOURCE, isLive: true, quality: '1080p',
+    }]);
   });
 
   it('maps categories without confusing soccer and American football', async () => {
@@ -137,5 +189,18 @@ describe('StreamFree source variants', () => {
     expect(toStreamFreeSources({ sources: [{ quality: 'HD', url: 'https://example.com/embed/key', live: false }] }))
       .toEqual([{ url: 'https://example.com/embed/key', embedUrl: 'https://example.com/embed/key', source: STREAMFREE_SOURCE, isLive: false, quality: 'hd' }]);
     expect(toStreamFreeSources({ sources: [] })).toEqual([]);
+  });
+
+  it('reads additional sources whether they arrive as URLs or objects, ignoring unusable ones', () => {
+    const streams = toStreamFreeSources({
+      match_timestamp: null,
+      iframe: 'https://strmfree.st/embed/soccer/key1080p',
+      additional_sources: [
+        'https://strmfree.st/embed/soccer/key720p', { url: 'https://strmfree.st/embed/soccer/key2160p' },
+        { iframe: 'https://strmfree.st/embed/soccer/key1080p' }, 'javascript:alert(1)', 'not a url', 42, null,
+      ],
+    });
+    expect(streams.map(stream => stream.quality)).toEqual(['1080p', '720p', '2160p']);
+    expect(toStreamFreeSources({ iframe: null, additional_sources: null })).toEqual([]);
   });
 });

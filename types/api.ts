@@ -15,7 +15,11 @@ export interface RawMatch {
   stream_key: string;
   /** Unix seconds, not milliseconds. */
   match_timestamp?: number | null;
-  sources: RawStreamFreeSource[];
+  /** The pre-December-2026 feed shape; the current feed sends `iframe` instead. */
+  sources?: RawStreamFreeSource[];
+  /** Embed URL for the match, e.g. https://strmfree.st/embed/soccer/<key>1080p. */
+  iframe?: string | null;
+  additional_sources?: unknown[] | null;
   thumbnail_url?: string | null;
   team1?: { name?: string; logo?: string | null } | null;
   team2?: { name?: string; logo?: string | null } | null;
