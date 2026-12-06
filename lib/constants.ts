@@ -58,6 +58,16 @@ export const FINISHED_MATCH_CDN_MAX_AGE = 3600;
 export const STREAMS_CDN_MAX_AGE = 60;
 export const STREAMS_CDN_STALE_WHILE_REVALIDATE = 30;
 
+// ─── LPF channel route ──────────────────────────────────────────────────────
+
+// Automatic LPF polls return one global snapshot, so the CDN can answer them
+// instead of waking the resolver once per viewer. The two windows add up to
+// LPF_REFRESH_INTERVAL_MS, which is how stale getLpfChannelSnapshot's own
+// in-process cache already allows a snapshot to be — so edge caching costs no
+// freshness. Manual refreshes (POST) bypass this entirely.
+export const LPF_CDN_MAX_AGE = 30;
+export const LPF_CDN_STALE_WHILE_REVALIDATE = 30;
+
 // ─── Client polling and player timeouts (ms) ────────────────────────────────
 
 export const SCORES_POLL_INTERVAL_MS = 45_000;

@@ -52,9 +52,33 @@ const nextConfig = {
         // Dynamic pages default to `no-store`, which keeps browsers from restoring them
         // on Back/Forward (the whole page and its data are fetched again). `no-cache`
         // still revalidates on every normal navigation, so freshness is unchanged.
-        source: '/:path(|match/.*)',
+        source: '/match/:path*',
         headers: [
           { key: 'Cache-Control', value: 'private, no-cache, max-age=0, must-revalidate' },
+        ],
+      },
+      {
+        // Same browser behaviour as the match pages above, plus an edge window.
+        //
+        // The listing is identical for every visitor and getCatalog already serves
+        // it from a 60 s data cache, so rendering it per request never bought any
+        // freshness — it only bought one function invocation per page view. The two
+        // CDN windows below add up to that same 60 s, so the page a visitor sees is
+        // no older than before; it just arrives from the edge.
+        //
+        // Netlify-CDN-Cache-Control is read and stripped by Netlify's CDN, so it
+        // never reaches the browser, and it takes precedence there over the
+        // Cache-Control above. `durable` lets every edge node reuse one render
+        // instead of invoking the function once per region. The Next.js adapter
+        // leaves both headers alone when this one is already set
+        // (@netlify/plugin-nextjs/dist/run/headers.js, setCacheControlHeaders).
+        source: '/',
+        headers: [
+          { key: 'Cache-Control', value: 'public, no-cache, max-age=0, must-revalidate' },
+          {
+            key: 'Netlify-CDN-Cache-Control',
+            value: 'public, durable, s-maxage=30, stale-while-revalidate=30',
+          },
         ],
       },
     ];
